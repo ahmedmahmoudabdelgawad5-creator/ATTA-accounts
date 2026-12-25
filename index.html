@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>إدارة المخزن والحسابات - المصروفات وحماية التعديل</title>
+  <title>إدارة المخزن والحسابات - النسخة 7 (مع المرتجعات)</title>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <style>
     :root {
@@ -198,6 +198,7 @@
     .badge.profit { background: var(--purple-bg); color: var(--purple-color); }
     .badge.loss { background: var(--out-bg); color: var(--out-color); }
     .badge.exp { background: #ffedd5; color: #c2410c; }
+    .badge.ret { background: #fce7f3; color: #be185d; }
 
     .money-pos { color: var(--in-color); font-weight: 800; direction: ltr; display: inline-block; }
     .money-neg { color: var(--out-color); font-weight: 800; direction: ltr; display: inline-block; }
@@ -493,6 +494,8 @@
         <div class="op-types">
           <button type="button" class="op-btn active" data-op="purchase">فاتورة وارد (شراء)</button>
           <button type="button" class="op-btn" data-op="sale">فاتورة صادر (بيع)</button>
+          <button type="button" class="op-btn" data-op="sale_return">↩️ مرتجع بيع (عميل)</button>
+          <button type="button" class="op-btn" data-op="purchase_return">↪️ مرتجع شراء (مورد)</button>
           <button type="button" class="op-btn" data-op="collect">تحصيل (فلوس داخلة)</button>
           <button type="button" class="op-btn" data-op="pay">سداد (فلوس خارجة)</button>
         </div>
@@ -795,7 +798,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
-    const STORAGE_KEY = 'feed_concrete_app_v6';
+    const STORAGE_KEY = 'feed_concrete_app_v7';
     const DEFAULT_STATE = {
       company: { name: 'مخزن وحسابات الاستيراد', sub: 'مصانع الأعلاف وقطع غيار الخرسانة', logo: '' },
       adminPin: '',
@@ -809,7 +812,7 @@
 
     const CATEGORY_LABELS = { feed: 'أعلاف', concrete: 'خرسانة' };
     const PARTY_LABELS = { peer: 'زميل (بيع وشراء)', customer: 'عميل', supplier_local: 'مورد محلي', supplier_foreign: 'مورد خارجي' };
-    const OP_LABELS = { purchase: 'فاتورة وارد (شراء)', sale: 'فاتورة صادر (بيع)', collect: 'تحصيل (قبض)', pay: 'سداد (دفع)' };
+    const OP_LABELS = { purchase: 'فاتورة وارد (شراء)', sale: 'فاتورة صادر (بيع)', sale_return: 'مرتجع بيع', purchase_return: 'مرتجع شراء', collect: 'تحصيل (قبض)', pay: 'سداد (دفع)' };
     const EXP_LABELS = {
       shipping: 'شحن ونولون', customs: 'جمارك وتخليص', transport: 'نقل ومشال',
       rent: 'إيجار ومخازن', salaries: 'مرتبات وأجور', utilities: 'كهرباء وإنترنت وخدمات', other: 'مصروفات أخرى'
@@ -827,7 +830,7 @@
 
     function normalizeOp(o) {
       const currency = o.currency || 'EGP';
-      const isGoods = o.type === 'purchase' || o.type === 'sale';
+      const isGoods = o.type === 'purchase' || o.type === 'sale' || o.type === 'sale_return' || o.type === 'purchase_return';
       let lines = Array.isArray(o.lines) ? o.lines : [];
       if (isGoods && lines.length === 0 && o.itemId) {
         const qty = Number(o.qty) || 0;
@@ -842,7 +845,7 @@
 
     function loadState() {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('feed_concrete_app_v5') || localStorage.getItem('feed_concrete_app_v4') || localStorage.getItem('feed_concrete_app_v3') || localStorage.getItem('feed_concrete_app_v2');
+        const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('feed_concrete_app_v6') || localStorage.getItem('feed_concrete_app_v5') || localStorage.getItem('feed_concrete_app_v4') || localStorage.getItem('feed_concrete_app_v3') || localStorage.getItem('feed_concrete_app_v2');
         if (!raw) return structuredClone(DEFAULT_STATE);
         const p = JSON.parse(raw);
         return {
@@ -915,15 +918,15 @@
 
       for (const op of [...state.ops].reverse()) {
         if (excludeOpId && op.id === excludeOpId) continue;
-        if (op.type !== 'purchase' && op.type !== 'sale') continue;
+        if (op.type !== 'purchase' && op.type !== 'sale' && op.type !== 'sale_return' && op.type !== 'purchase_return') continue;
         const lines = getOpLines(op);
         const rate = getRate(op.currency || 'EGP');
         if (rate === null) {
           missingFx = true;
           for (const l of lines) {
             const m = itemMetrics[l.itemId]; if (!m) continue;
-            if (op.type === 'purchase') m.qty += Number(l.qty) || 0;
-            if (op.type === 'sale') m.qty -= Number(l.qty) || 0;
+            if (op.type === 'purchase' || op.type === 'sale_return') m.qty += Number(l.qty) || 0;
+            if (op.type === 'sale' || op.type === 'purchase_return') m.qty -= Number(l.qty) || 0;
           }
           invoiceProfit[op.id] = { revenueEGP: 0, cogsEGP: 0, profitEGP: 0, marginPct: 0, missingFx: true, lines: [] };
           continue;
@@ -939,6 +942,16 @@
             const oldVal = Math.max(0, m.qty) * m.avgCost;
             const newQty = m.qty + qtyIn;
             if (newQty > 0) m.avgCost = (oldVal + lineNetEGP) / newQty;
+            m.qty = newQty;
+          }
+        } else if (op.type === 'purchase_return') {
+          for (const l of lines) {
+            const m = itemMetrics[l.itemId]; if (!m) continue;
+            const qtyOut = Number(l.qty) || 0;
+            const lineNetEGP = (Number(l.lineTotal) || 0) * netFactor * rate;
+            const oldVal = Math.max(0, m.qty) * m.avgCost;
+            const newQty = m.qty - qtyOut;
+            if (newQty > 0) m.avgCost = Math.max(0, oldVal - lineNetEGP) / newQty;
             m.qty = newQty;
           }
         } else if (op.type === 'sale') {
@@ -957,6 +970,22 @@
           }
           invoiceProfit[op.id] = { revenueEGP: invRev, cogsEGP: invCogs, profitEGP: invRev - invCogs, marginPct: invRev > 0 ? ((invRev - invCogs) / invRev) * 100 : 0, missingFx: false, lines: lineDetails };
           totalRevenueEGP += invRev; totalCogsEGP += invCogs;
+        } else if (op.type === 'sale_return') {
+          let invRev = 0, invCogs = 0;
+          const lineDetails = [];
+          for (const l of lines) {
+            const m = itemMetrics[l.itemId];
+            const qtyIn = Number(l.qty) || 0;
+            const lineRevEGP = (Number(l.lineTotal) || 0) * netFactor * rate;
+            const unitCost = m ? m.avgCost : 0;
+            const lineCogsEGP = qtyIn * unitCost;
+            const lineProfitEGP = lineRevEGP - lineCogsEGP;
+            if (m) { m.qty += qtyIn; m.soldQty -= qtyIn; m.revenueEGP -= lineRevEGP; m.cogsEGP -= lineCogsEGP; m.profitEGP -= lineProfitEGP; }
+            invRev += lineRevEGP; invCogs += lineCogsEGP;
+            lineDetails.push({ itemId: l.itemId, unitCost, cogsEGP: -lineCogsEGP, revenueEGP: -lineRevEGP, profitEGP: -lineProfitEGP, marginPct: lineRevEGP > 0 ? (lineProfitEGP / lineRevEGP) * 100 : 0 });
+          }
+          invoiceProfit[op.id] = { revenueEGP: -invRev, cogsEGP: -invCogs, profitEGP: -(invRev - invCogs), marginPct: invRev > 0 ? ((invRev - invCogs) / invRev) * 100 : 0, missingFx: false, lines: lineDetails };
+          totalRevenueEGP -= invRev; totalCogsEGP -= invCogs;
         }
       }
 
@@ -984,6 +1013,8 @@
         const cur = op.currency || 'EGP';
         if (op.type === 'sale') balances[op.partyId][cur] += (op.total - op.paidNow);
         else if (op.type === 'purchase') balances[op.partyId][cur] -= (op.total - op.paidNow);
+        else if (op.type === 'sale_return') balances[op.partyId][cur] -= (op.total - op.paidNow);
+        else if (op.type === 'purchase_return') balances[op.partyId][cur] += (op.total - op.paidNow);
         else if (op.type === 'collect') balances[op.partyId][cur] -= op.amount;
         else if (op.type === 'pay') balances[op.partyId][cur] += op.amount;
       }
@@ -1000,6 +1031,8 @@
     }
     function mapOpType(val) {
       const s = normalizeText(val);
+      if (s.includes('مرتجع شراء') || s.includes('مرتجع مشتريات') || s.includes('مرتجع مورد') || s.includes('purchase_return')) return 'purchase_return';
+      if (s.includes('مرتجع بيع') || s.includes('مرتجع مبيعات') || s.includes('مرتجع عميل') || s.includes('مرتجع') || s.includes('sale_return') || s.includes('return')) return 'sale_return';
       if (s.includes('وارد') || s.includes('شراء') || s.includes('purchase')) return 'purchase';
       if (s.includes('صادر') || s.includes('بيع') || s.includes('sale')) return 'sale';
       if (s.includes('تحصيل') || s.includes('قبض') || s.includes('collect')) return 'collect';
@@ -1043,7 +1076,7 @@
     function setOpType(type) {
       currentOpType = type;
       document.querySelectorAll('.op-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.op === type));
-      const isGoods = type === 'purchase' || type === 'sale';
+      const isGoods = type === 'purchase' || type === 'sale' || type === 'sale_return' || type === 'purchase_return';
       document.getElementById('itemFields').classList.toggle('hidden', !isGoods);
       document.getElementById('cashFields').classList.toggle('hidden', isGoods);
       document.getElementById('opSubmitBtn').textContent = editingOpId
@@ -1075,7 +1108,7 @@
       document.getElementById('opParty').value = op.partyId;
       document.getElementById('opCurrency').value = op.currency || 'EGP';
       document.getElementById('opNote').value = op.note || '';
-      if (op.type === 'purchase' || op.type === 'sale') {
+      if (op.type === 'purchase' || op.type === 'sale' || op.type === 'sale_return' || op.type === 'purchase_return') {
         document.getElementById('opInvoiceNo').value = op.invoiceNo || '';
         document.getElementById('opDiscount').value = op.discount || 0;
         document.getElementById('opPaidNow').value = op.paidNow || 0;
@@ -1161,11 +1194,11 @@
     function renderOpCard(op, invProfMap) {
       const party = state.parties.find(p => p.id === op.partyId);
       const pName = party ? party.name : 'جهة محذوفة';
-      const isGoods = op.type === 'purchase' || op.type === 'sale';
+      const isGoods = op.type === 'purchase' || op.type === 'sale' || op.type === 'sale_return' || op.type === 'purchase_return';
       const cur = op.currency || 'EGP';
       const lines = getOpLines(op);
       const amountDisplay = isGoods ? op.total : op.amount;
-      const amountClass = (op.type === 'sale' || op.type === 'collect') ? 'money-pos' : 'money-neg';
+      const amountClass = (op.type === 'sale' || op.type === 'collect' || op.type === 'purchase_return') ? 'money-pos' : 'money-neg';
       let mainText = `${OP_LABELS[op.type]} — ${pName}`;
       let detailLine = `${esc(pName)} • ${esc(op.dateLabel)}`;
       let profitBadge = '';
@@ -1173,7 +1206,7 @@
         mainText = `${OP_LABELS[op.type]}${op.invoiceNo ? ' (' + op.invoiceNo + ')' : ''} — ${lines.length} ${lines.length === 1 ? 'صنف' : 'أصناف'}`;
         detailLine += ` • ${esc(lines.map(l => `${(state.items.find(i => i.id === l.itemId) || {}).name || 'صنف'} (${l.qty})`).join('، '))}`;
         if (op.paidNow > 0) detailLine += ` • مدفوع: ${esc(fmt(op.paidNow, cur))}`;
-        if (op.type === 'sale' && invProfMap && invProfMap[op.id]) {
+        if ((op.type === 'sale' || op.type === 'sale_return') && invProfMap && invProfMap[op.id]) {
           const ip = invProfMap[op.id];
           profitBadge = ip.missingFx
             ? `<span class="badge" style="background:var(--warn-bg); color:var(--warn-color);">أدخل سعر الصرف</span>`
@@ -1192,7 +1225,7 @@
           </div>
           <div class="row-bottom">
             <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
-              <span class="badge concrete">${esc(OP_LABELS[op.type])}</span>
+              <span class="badge ${(op.type === 'sale_return' || op.type === 'purchase_return') ? 'ret' : 'concrete'}">${esc(OP_LABELS[op.type])}</span>
               ${profitBadge}
             </div>
             <div class="row-actions">
@@ -1370,7 +1403,7 @@
       const party = state.parties.find(p => p.id === op.partyId);
       const cur = op.currency || 'EGP';
       const lines = getOpLines(op);
-      const title = op.type === 'sale' ? 'فاتورة مبيعات' : 'فاتورة مشتريات';
+      const title = op.type === 'sale' ? 'فاتورة مبيعات' : op.type === 'purchase' ? 'فاتورة مشتريات' : op.type === 'sale_return' ? 'إشعار مرتجع مبيعات' : 'إشعار مرتجع مشتريات';
       const remaining = Math.max(0, op.total - op.paidNow);
       const showCostCols = showInternalCost && op.type === 'sale' && ip && !ip.missingFx;
 
@@ -1445,6 +1478,8 @@
             let debit = 0, credit = 0, desc = OP_LABELS[op.type];
             if (op.type === 'sale') { debit = op.total; credit = op.paidNow; desc += `${op.invoiceNo ? ' ' + op.invoiceNo : ''}: ${getOpLines(op).map(l => `${(state.items.find(i => i.id === l.itemId) || {}).name || 'صنف'} (${l.qty})`).join('، ')}`; }
             else if (op.type === 'purchase') { credit = op.total; debit = op.paidNow; desc += `${op.invoiceNo ? ' ' + op.invoiceNo : ''}: ${getOpLines(op).map(l => `${(state.items.find(i => i.id === l.itemId) || {}).name || 'صنف'} (${l.qty})`).join('، ')}`; }
+            else if (op.type === 'sale_return') { credit = op.total; debit = op.paidNow; desc += `${op.invoiceNo ? ' ' + op.invoiceNo : ''}: ${getOpLines(op).map(l => `${(state.items.find(i => i.id === l.itemId) || {}).name || 'صنف'} (${l.qty})`).join('، ')}`; }
+            else if (op.type === 'purchase_return') { debit = op.total; credit = op.paidNow; desc += `${op.invoiceNo ? ' ' + op.invoiceNo : ''}: ${getOpLines(op).map(l => `${(state.items.find(i => i.id === l.itemId) || {}).name || 'صنف'} (${l.qty})`).join('، ')}`; }
             else if (op.type === 'collect') credit = op.amount;
             else if (op.type === 'pay') debit = op.amount;
             if (op.note) desc += ` — ${op.note}`;
@@ -1469,11 +1504,11 @@
       let bal = Number(item.openingQty) || 0;
       const rows = [`<tr><td>رصيد افتتاحي</td><td>بداية المخزن</td><td>-</td><td>-</td><td style="font-weight:700;">${bal}</td></tr>`];
       for (const op of [...state.ops].reverse()) {
-        if (op.type !== 'purchase' && op.type !== 'sale') continue;
+        if (op.type !== 'purchase' && op.type !== 'sale' && op.type !== 'sale_return' && op.type !== 'purchase_return') continue;
         for (const l of getOpLines(op)) {
           if (l.itemId !== itemId) continue;
           const party = state.parties.find(p => p.id === op.partyId);
-          const inQty = op.type === 'purchase' ? l.qty : 0, outQty = op.type === 'sale' ? l.qty : 0;
+          const inQty = (op.type === 'purchase' || op.type === 'sale_return') ? l.qty : 0, outQty = (op.type === 'sale' || op.type === 'purchase_return') ? l.qty : 0;
           bal += (inQty - outQty);
           rows.push(`<tr><td>${esc(op.dateLabel)}</td><td>${esc(OP_LABELS[op.type])}${op.invoiceNo ? ' (' + esc(op.invoiceNo) + ')' : ''} — ${esc(party ? party.name : 'جهة')}</td><td>${inQty > 0 ? '+' + inQty : '-'}</td><td>${outQty > 0 ? '-' + outQty : '-'}</td><td style="font-weight:700;">${bal}</td></tr>`);
         }
@@ -1500,8 +1535,12 @@
         { 'الاسم': 'م. أحمد (زميل مستورد)', 'النوع': 'زميل', 'التليفون': '01000000002' }
       ]), 'الجهات');
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([
-        { 'رقم الفاتورة': 'INV-1001', 'التاريخ': '2026-12-24', 'نوع الحركة': 'صادر', 'اسم الجهة': 'م. أحمد (زميل مستورد)', 'اسم الصنف': 'داي مكبس أعلاف 4 مم', 'الكمية': 2, 'سعر القطعة': 4500, 'الخصم': 0, 'المدفوع الآن': 5000, 'العملة': 'EGP', 'ملاحظات': '' }
+        { 'رقم الفاتورة': 'INV-1001', 'التاريخ': '2026-12-24', 'نوع الحركة': 'صادر', 'اسم الجهة': 'م. أحمد (زميل مستورد)', 'اسم الصنف': 'داي مكبس أعلاف 4 مم', 'الكمية': 2, 'سعر القطعة': 4500, 'الخصم': 0, 'المدفوع الآن': 5000, 'العملة': 'EGP', 'ملاحظات': '' },
+        { 'رقم الفاتورة': 'RET-1001', 'التاريخ': '2026-12-25', 'نوع الحركة': 'مرتجع بيع', 'اسم الجهة': 'م. أحمد (زميل مستورد)', 'اسم الصنف': 'داي مكبس أعلاف 4 مم', 'الكمية': 1, 'سعر القطعة': 4500, 'الخصم': 0, 'المدفوع الآن': 0, 'العملة': 'EGP', 'ملاحظات': 'مرتجع على الحساب' }
       ]), 'الحركات');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([
+        { 'التاريخ': '2026-12-25', 'البند': 'شحن ونولون', 'البيان': 'شحن قطع غيار', 'المبلغ': 1500, 'العملة': 'EGP', 'ملاحظات': '' }
+      ]), 'المصروفات');
       XLSX.writeFile(wb, 'نموذج_المخزن_والحسابات.xlsx');
       showToast('تم تحميل نموذج الإكسيل الجاهز');
     }
@@ -1570,7 +1609,7 @@
               const note = String(getField(r, ['ملاحظات', 'note']) || '');
               const discount = parseFloat(getField(r, ['الخصم', 'discount'])) || 0;
               const paidNow = parseFloat(getField(r, ['المدفوع الآن', 'المدفوع', 'paidNow'])) || 0;
-              if (type !== 'purchase' && type !== 'sale') {
+              if (type !== 'purchase' && type !== 'sale' && type !== 'sale_return' && type !== 'purchase_return') {
                 const amt = parseFloat(getField(r, ['الإجمالي', 'المبلغ', 'amount', 'المدفوع الآن'])) || paidNow;
                 if (amt > 0) { state.ops.unshift({ id: uid(), type, partyId: party.id, invoiceNo: invNo, lines: [], subtotal: amt, discount: 0, total: amt, paidNow: amt, amount: amt, currency, note, dateLabel }); addedOps++; }
                 continue;
@@ -1633,7 +1672,7 @@
       const unitPrice = parseFloat(document.getElementById('lineUnitPrice').value) || 0;
       if (!itemId) { showToast('أضف صنفاً أولاً من تبويب المخزن'); return; }
       if (qty <= 0 || unitPrice <= 0) { showToast('أدخل كمية وسعر قطعة أكبر من صفر'); return; }
-      if (currentOpType === 'sale') {
+      if (currentOpType === 'sale' || currentOpType === 'purchase_return') {
         const stock = computeInventoryAndProfit(editingOpId).itemMetrics[itemId]?.qty ?? 0;
         const inDraft = draftLines.filter(l => l.itemId === itemId).reduce((s, l) => s + l.qty, 0);
         if (qty + inDraft > stock) { showToast(`الكمية غير متاحة! المتاح: ${stock - inDraft}`); return; }
@@ -1759,7 +1798,7 @@
       const dateLabel = existingOp ? existingOp.dateLabel : new Date().toLocaleDateString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
       let newOp = null;
-      if (currentOpType === 'purchase' || currentOpType === 'sale') {
+      if (currentOpType === 'purchase' || currentOpType === 'sale' || currentOpType === 'sale_return' || currentOpType === 'purchase_return') {
         if (draftLines.length === 0) { showToast('أضف صنفاً واحداً على الأقل للفاتورة'); return; }
         const subtotal = draftLines.reduce((s, l) => s + l.lineTotal, 0);
         const discount = Math.max(0, parseFloat(document.getElementById('opDiscount').value) || 0);
@@ -1767,7 +1806,7 @@
         const paidNow = Math.max(0, parseFloat(document.getElementById('opPaidNow').value) || 0);
         if (discount > subtotal) { showToast('الخصم لا يمكن أن يزيد عن إجمالي البنود'); return; }
         if (paidNow > total) { showToast('المدفوع/المحصّل لا يمكن أن يزيد عن صافي الفاتورة'); return; }
-        if (currentOpType === 'sale') {
+        if (currentOpType === 'sale' || currentOpType === 'purchase_return') {
           const metrics = computeInventoryAndProfit(editingOpId).itemMetrics;
           const reqByItem = {};
           for (const l of draftLines) reqByItem[l.itemId] = (reqByItem[l.itemId] || 0) + l.qty;
